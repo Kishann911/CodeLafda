@@ -1,0 +1,15 @@
+{
+  // The room server: one Durable Object per room. Runs on the Workers free plan.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "codelafda-rooms",
+  "main": "server.ts",
+  "compatibility_date": "2026-06-01",
+  "durable_objects": { "bindings": [{ "name": "Office", "class_name": "Office" }] },
+  // The free plan only has SQLite-backed objects, so this must stay new_sqlite_classes.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Office"] }],
+  "observability": { "enabled": false },
+  "vars": {
+    // Comma-separated web addresses that may open rooms, for example "https://codelafda.vercel.app". Empty allows every site.
+    "ALLOWED_ORIGINS": ""
+  }
+}

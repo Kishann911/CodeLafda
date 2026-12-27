@@ -1,0 +1,92 @@
+"use client";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointer } from "react";
+import type { Ticket } from "../game/contract";
+import { RULES } from "../game/contract";
+import { roomName, type Station } from "../game/map";
+import { canBoot, dialStep, makeBoot, makeBreaker, makeDial, makeLogs, makePatch, patchDone } from "../play/puzzles";
+import { STATION } from "../play/work";
+import { Sheet } from "./bits";
+import { useEngine, useGame } from "./use";
+
+/** Sends the answer once. The match wants people to have stood there for a moment, so a very fast hand waits. */
+function useFinish(ticket: Ticket) {
+  const e = useEngine(), opened = useRef(0), sent = useRef(false), [done, setDone] = useState(false); useEffect(() => { opened.current = performance.now(); }, []);
+  return { done, finish: useCallback(() => { if (sent.current) return; sent.current = true; setDone(true); e.cue("good"); setTimeout(() => e.solve(ticket), Math.max(0, 1600 - (performance.now() - opened.current))); }, [e, ticket]) };
+}
+function Job({ title, how, className, children, done }: { title: string; how: string; className: string; children: React.ReactNode; done: boolean }) {
+  const e = useEngine(); return <Sheet title={title} sub={done ? "Done." : how} className={`job ${className}${done ? " is-done" : ""}`} onClose={() => e.close()} closeLabel="Leave">{children}</Sheet>;
+}
+
+export function PatchJob({ ticket }: { ticket: Ticket }) {
+  const e = useEngine(), [p] = useState(() => makePatch(ticket.seed)), [plugged, setPlugged] = useState<(number | null)[]>(() => p.cables.map(() => null)), [held, setHeld] = useState<number | null>(null), [at, setAt] = useState<{ x: number; y: number } | null>(null), box = useRef<SVGSVGElement>(null), { done, finish } = useFinish(ticket);
+  const W = 640, H = 330, plug = (i: number) => ({ x: 92 + i * 114, y: 282 }), port = (i: number) => ({ x: 82 + i * 68, y: 66 });
+  const put = (cable: number, to: number | null) => { if (done) return; if (to !== null && p.ports[to].dead) { e.cue("bad"); e.toast("That port is dead"); setHeld(null); setAt(null); return; } const next = plugged.map((v, i) => (i === cable ? to : v === to && to !== null ? null : v)); setPlugged(next); setHeld(null); setAt(null); e.cue(to === null ? "tick" : "plug"); if (patchDone(p, next)) finish(); };
+  const where = (ev: { clientX: number; clientY: number }) => { const r = box.current!.getBoundingClientRect(); return { x: ((ev.clientX - r.left) / r.width) * W, y: ((ev.clientY - r.top) / r.height) * H }; };
+  const move = (ev: RPointer) => { if (held !== null && ev.buttons) setAt(where(ev)); };
+  const drop = (ev: RPointer) => { if (held === null || !at) return; const q = where(ev), i = p.ports.findIndex((_, k) => Math.hypot(port(k).x - q.x, port(k).y - q.y) < 38); if (i >= 0) put(held, i); else setAt(null); };
+  return <Job title={ticket.title} how="The list says which port each cable belongs in. Drag a cable to its port, or pick the cable and then the port." className="patch" done={done}>
+    <div className="patch-bay"><svg ref={box} viewBox={`0 0 ${W} ${H}`} onPointerMove={move} onPointerUp={drop}>
+      <rect className="bay" x="20" y="20" width={W - 40} height="92" rx="5" /><rect className="bay floor" x="20" y="250" width={W - 40} height="64" rx="5" />
+      {p.ports.map((q, i) => { const a = port(i), full = plugged.includes(i), right = plugged.some((v, c) => v === i && p.goal[c] === i); return <g key={i} role="button" tabIndex={0} aria-label={`Port ${q.label}${q.dead ? ", dead" : full ? ", in use" : ""}`} className={`port${q.dead ? " dead" : ""}${right ? " live" : ""}`} transform={`translate(${a.x} ${a.y})`} onClick={() => { if (held !== null) put(held, i); }} onKeyDown={(k) => { if ((k.key === "Enter" || k.key === " ") && held !== null) { k.preventDefault(); put(held, i); } }}><rect x="-24" y="-20" width="48" height="40" rx="3" /><rect className="hole" x="-15" y="-11" width="30" height="22" rx="2" /><circle cx="17" cy="-28" r="3.4" /><text y="-26">{q.label}</text></g>; })}
+      {p.cables.map((c, i) => { const a = plug(i), to = held === i && at ? at : plugged[i] !== null ? port(plugged[i]) : { x: a.x, y: a.y - 48 }, sag = plugged[i] !== null || (held === i && at) ? 42 : 0; return <g key={c.name} className={`cable${held === i ? " held" : ""}`} role="button" tabIndex={0} aria-pressed={held === i} aria-label={`Cable ${c.name}${plugged[i] !== null ? `, in port ${plugged[i] + 1}` : ""}`} onPointerDown={(ev) => { (ev.target as Element).releasePointerCapture?.(ev.pointerId); setHeld(i); setAt(null); e.cue("tick"); }} onKeyDown={(k) => { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); setHeld(held === i ? null : i); } }}>
+        <path className="hit" d={`M${a.x} ${a.y} C${a.x} ${a.y - 60 + sag}, ${to.x} ${to.y + 90}, ${to.x} ${to.y + 10}`} /><path className="shade" d={`M${a.x} ${a.y + 4} C${a.x} ${a.y - 56 + sag}, ${to.x + 3} ${to.y + 94}, ${to.x + 2} ${to.y + 14}`} /><path className="wire" stroke={c.color} d={`M${a.x} ${a.y} C${a.x} ${a.y - 60 + sag}, ${to.x} ${to.y + 90}, ${to.x} ${to.y + 10}`} />
+        <rect className="plug" fill={c.color} x={to.x - 11} y={to.y - 8} width="22" height="26" rx="2.5" /><rect className="clip" x={to.x - 5} y={to.y - 12} width="10" height="7" rx="1" /><text x={a.x} y={a.y + 20}>{c.name}</text></g>; })}
+    </svg><aside className="slip"><h3>Patch list</h3><ul>{p.cables.map((c, i) => <li key={c.name} className={plugged[i] === p.goal[i] ? "ok" : ""}><i style={{ background: c.color }} />{c.name}<b>port {p.goal[i] + 1}</b></li>)}</ul></aside></div></Job>;
+}
+
+export function BootJob({ ticket, station }: { ticket: Ticket; station: Station }) {
+  const e = useEngine(), [b] = useState(() => makeBoot(ticket.seed, station.id === "boot-power")), [on, setOn] = useState<string[]>([]), [starting, setStarting] = useState<string | null>(null), [tripped, setTripped] = useState<string | null>(null), { done, finish } = useFinish(ticket), name = (id: string) => b.services.find((s) => s.id === id)?.name ?? id;
+  const flip = (id: string) => { if (starting || done || on.includes(id)) return; e.cue("lever"); if (!canBoot(b, new Set(on), id)) { const s = b.services.find((q) => q.id === id)!; setTripped(`${s.name} tripped everything. It needs ${s.needs.filter((n) => !on.includes(n)).map(name).join(" and ")} first.`); e.cue("bad"); setOn([]); return; } setTripped(null); setStarting(id); setTimeout(() => { setStarting(null); e.cue("tick"); setOn((o) => { const next = [...o, id]; if (next.length === b.services.length) finish(); return next; }); }, 750); };
+  return <Job title={ticket.title} how="Each one needs others to be running first. Start them in an order that works." className="boot" done={done}>
+    <ul className="racks">{b.services.map((s) => { const up = on.includes(s.id), now = starting === s.id; return <li key={s.id} className={up ? "up" : now ? "now" : ""}><button type="button" aria-pressed={up} onClick={() => flip(s.id)}><i className="lamp" aria-hidden /><span><b>{s.name}</b><small>{s.needs.length ? `needs ${s.needs.map(name).join(" and ")}` : "needs nothing"}</small></span><em>{up ? "running" : now ? "starting" : "off"}</em><i className="rocker" aria-hidden /></button></li>; })}</ul>
+    <p className="status" role="status">{tripped ?? (done ? "All up. Keep it that way." : `${on.length} of ${b.services.length} running`)}</p></Job>;
+}
+
+export function LogsJob({ ticket }: { ticket: Ticket }) {
+  const e = useEngine(), l = useMemo(() => makeLogs(ticket.seed), [ticket.seed]), [wrong, setWrong] = useState<number | null>(null), [hit, setHit] = useState(false), [mark, setMark] = useState<string | null>(null), { finish } = useFinish(ticket);
+  const pick = (i: number) => { if (hit || wrong !== null) return; if (i === l.answer) { setHit(true); finish(); return; } e.cue("bad"); setWrong(i); setTimeout(() => setWrong(null), 1500); };
+  const say = wrong === null ? null : l.lines[wrong].request !== l.request ? `That is request ${l.lines[wrong].request}. You want ${l.request}.` : l.lines[wrong].level === "error" ? "That error only passes on an earlier one." : "Nothing wrong with that line.";
+  return <Job title={ticket.title} how={`Request ${l.request} failed. Find the line where it first went wrong and click it.`} className="logs" done={hit}>
+    <div className="log" role="list" onMouseLeave={() => setMark(null)}>{l.lines.map((q, i) => <button key={i} type="button" role="listitem" className={`${q.level}${mark === q.request ? " same" : ""}${wrong === i ? " wrong" : ""}${hit && i === l.answer ? " hit" : ""}`} onMouseEnter={() => setMark(q.request)} onFocus={() => setMark(q.request)} onClick={() => pick(i)}><time>{q.time}</time><b>{q.request}</b><span>{q.service}</span><em>{q.text}</em></button>)}</div>
+    <p className="status" role="status">{hit ? l.why : say ?? `Every line carries its request number. Look for ${l.request}.`}</p></Job>;
+}
+
+const DIALS: Record<string, { unit: string; at: (v: number) => string; name: string }> = {
+  "dial-power": { name: "Volts", unit: "V", at: (v) => (200 + v * 60).toFixed(0) }, "dial-pantry": { name: "Pressure", unit: "bar", at: (v) => (4 + v * 10).toFixed(1) }, "dial-terrace": { name: "Signal", unit: "dB", at: (v) => (-90 + (1 - Math.abs(v - 0.5) * 2) * 50).toFixed(0) },
+};
+export function DialJob({ ticket, station }: { ticket: Ticket; station: Station }) {
+  const e = useEngine(), d = useMemo(() => makeDial(ticket.seed), [ticket.seed]), kind = DIALS[station.id] ?? DIALS["dial-power"], state = useRef({ knob: d.start, needle: d.start, held: 0, t: 0 }), needle = useRef<SVGGElement>(null), knob = useRef<SVGGElement>(null), bar = useRef<HTMLElement>(null), read = useRef<HTMLOutputElement>(null), grip = useRef<{ a: number } | null>(null), keys = useRef(0), box = useRef<SVGSVGElement>(null), { done, finish } = useFinish(ticket), over = useRef(false);
+  useEffect(() => {
+    let raf = 0, last = performance.now(), beep = 0, was = false; const frame = (now: number) => { raf = requestAnimationFrame(frame); const dt = Math.min(0.05, (now - last) / 1000); last = now; if (over.current) return; const s = state.current; s.knob = Math.min(1, Math.max(0, s.knob + keys.current * dt * 0.42)); const n = dialStep(d, s, dt); state.current = n; const a = -120 + n.needle * 240; needle.current?.setAttribute("transform", `rotate(${a.toFixed(2)})`); knob.current?.setAttribute("transform", `translate(330 250) rotate(${(-135 + n.knob * 270).toFixed(1)})`); if (bar.current) bar.current.style.transform = `scaleX(${n.held / d.seconds})`; if (read.current) read.current.textContent = `${kind.at(n.needle)} ${kind.unit}`; box.current?.classList.toggle("inside", n.inside); if (n.inside && now - beep > 420) { beep = now; e.sound.strain(n.held / d.seconds); } if (n.inside !== was) { was = n.inside; if (!was) e.cue("tick"); } if (n.held >= d.seconds) { over.current = true; finish(); } };
+    raf = requestAnimationFrame(frame); return () => cancelAnimationFrame(raf);
+  }, [d, e, finish, kind]);
+  const angle = (ev: RPointer) => { const r = box.current!.getBoundingClientRect(); return Math.atan2(ev.clientY - (r.top + (250 / 330) * r.height), ev.clientX - (r.left + (330 / 440) * r.width)); };
+  const arc = (a: number, b: number, r: number) => { const p = (t: number) => { const q = ((-120 + t * 240 - 90) * Math.PI) / 180; return `${(Math.cos(q) * r).toFixed(1)} ${(Math.sin(q) * r).toFixed(1)}`; }; return `M${p(a)} A${r} ${r} 0 ${b - a > 0.75 ? 1 : 0} 1 ${p(b)}`; };
+  return <Job title={ticket.title} how={`Keep the needle in the green for ${d.seconds} seconds. It drifts, so stay with it. Turn the knob, or use the arrow keys.`} className="dial" done={done}>
+    <svg ref={box} viewBox="0 0 440 330" className="gauge" tabIndex={0} role="slider" aria-label={kind.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={50} onKeyDown={(k) => { const v = k.key === "ArrowRight" || k.key === "ArrowUp" ? 1 : k.key === "ArrowLeft" || k.key === "ArrowDown" ? -1 : 0; if (v) { k.preventDefault(); keys.current = v; } }} onKeyUp={() => { keys.current = 0; }} onBlur={() => { keys.current = 0; }}
+      onPointerDown={(ev) => { grip.current = { a: angle(ev) }; ev.currentTarget.setPointerCapture(ev.pointerId); }} onPointerMove={(ev) => { if (!grip.current) return; const a = angle(ev); let dA = a - grip.current.a; if (dA > Math.PI) dA -= Math.PI * 2; if (dA < -Math.PI) dA += Math.PI * 2; grip.current.a = a; state.current.knob = Math.min(1, Math.max(0, state.current.knob + dA / ((270 * Math.PI) / 180))); }} onPointerUp={() => { grip.current = null; }} onPointerCancel={() => { grip.current = null; }}>
+      <g transform="translate(165 165)"><circle className="glass" r="142" /><path className="scale" d={arc(0, 1, 116)} /><path className="band" d={arc(0.5 - d.band, 0.5 + d.band, 116)} />{Array.from({ length: 25 }, (_, i) => <line key={i} className={i % 6 ? "min" : "maj"} transform={`rotate(${-120 + i * 10})`} y1={-126} y2={i % 6 ? -118 : -110} />)}<text y="62">{kind.name}</text><g ref={needle}><path className="needle" d="M-4 18 L0 -108 L4 18 Z" /></g><circle className="hub" r="11" /></g>
+      <g ref={knob} className="knob"><circle r="54" />{Array.from({ length: 16 }, (_, i) => <line key={i} transform={`rotate(${i * 22.5})`} y1="-54" y2="-47" />)}<rect x="-3" y="-46" width="6" height="22" rx="2" /></g>
+    </svg><div className="hold"><output ref={read} /><span><i ref={bar} /></span></div></Job>;
+}
+
+export function BreakerJob() {
+  const e = useEngine(), seed = useGame((s) => Math.floor(s.snap?.sabotages.find((q) => q.kind === "blackout")?.fix?.length ?? 1) * 997 + Math.floor(s.snap?.shifts.length ?? 1) * 31), [b] = useState(() => makeBreaker(seed + Math.floor(e.snap?.now ?? 0))), [reset, setReset] = useState<number[]>([]), [pull, setPull] = useState(0), drag = useRef<number | null>(null), left = b.tripped.filter((i) => !reset.includes(i)).length, sent = useRef(false);
+  const lever = (v: number) => { if (sent.current) return; const k = Math.min(1, Math.max(0, v)); if (left && k > 0.25) { e.cue("bad"); e.toast(`${left} breaker${left > 1 ? "s are" : " is"} still tripped`); drag.current = null; setPull(0); return; } setPull(k); if (k > 0.92) { sent.current = true; setPull(1); e.cue("lever"); e.send({ type: "fix", stationId: "breaker" }); } };
+  return <Sheet title="Main breaker" sub={left ? "Push the tripped switches back up, then pull the main lever down." : "Now pull the main lever down."} className="job breaker" onClose={() => e.close()} closeLabel="Leave"><div className="panel">
+    <ul>{b.labels.map((l, i) => { const bad = b.tripped.includes(i) && !reset.includes(i); return <li key={l}><button type="button" className={bad ? "trip" : ""} aria-pressed={!bad} onClick={() => { if (bad) { setReset([...reset, i]); e.cue("switch"); } else e.cue("tick"); }}><i aria-hidden /><span>{l}<small>{bad ? "tripped" : "on"}</small></span></button></li>; })}</ul>
+    <div className={`lever${left ? "" : " ready"}`} role="slider" tabIndex={0} aria-label="Main lever" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pull * 100)} onKeyDown={(k) => { if (k.key === "ArrowDown" || k.key === "Enter" || k.key === " ") { k.preventDefault(); lever(k.key === "ArrowDown" ? pull + 0.25 : 1); } }} onPointerDown={(ev) => { drag.current = ev.clientY; ev.currentTarget.setPointerCapture(ev.pointerId); }} onPointerMove={(ev) => { if (drag.current !== null) lever((ev.clientY - drag.current) / 150); }} onPointerUp={() => { drag.current = null; if (!sent.current) setPull(0); }} onPointerCancel={() => { drag.current = null; }}><span className="slot" /><span className="arm" style={{ transform: `translateY(${pull * 150}px)` }} /><small>Main</small></div></div></Sheet>;
+}
+
+export function CoolingJob({ station }: { station: Station }) {
+  const e = useEngine(), snap = useGame((s) => s.snap), heat = snap?.sabotages.find((q) => q.kind === "overheat"), [on, setOn] = useState(false), hold = useCallback((v: boolean) => { setOn(v); e.hold(station.id, v); if (v) e.cue("lever"); }, [e, station.id]);
+  useEffect(() => { const down = (k: KeyboardEvent) => { if ((k.code === "Space" || k.code === e.prefs.keys.use) && !k.repeat) { k.preventDefault(); hold(true); } }, up = (k: KeyboardEvent) => { if (k.code === "Space" || k.code === e.prefs.keys.use) hold(false); }; window.addEventListener("keydown", down); window.addEventListener("keyup", up); return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); e.hold(station.id, false); }; }, [e, hold, station.id]);
+  useEffect(() => { if (!on) return; const t = setInterval(() => e.sound.strain(0.5), 260); return () => clearInterval(t); }, [on, e]);
+  const unit = heat?.fix?.find((f) => f.stationId === station.id), free = !!unit && !unit.heldBy, other = unit?.heldBy && unit.heldBy !== snap?.selfId ? snap?.people.find((p) => p.id === unit.heldBy) : undefined;
+  // Somebody else had it and let go while you were already pulling: now it is yours.
+  useEffect(() => { if (on && free) e.hold(station.id, true); }, [on, free, e, station.id]);
+  if (!heat || !snap) return null; const left = Math.max(0, Math.ceil((heat.endsAt ?? 0) - snap.now));
+  return <Sheet title={station.name} sub="Hold the valve open. The other unit must be held at the same time." className="job cooling" onClose={() => e.close()} closeLabel="Leave"><p className="count" role="timer">{left}<small>seconds until the servers shut down (of {RULES.overheatSeconds})</small></p>
+    <ul className="units">{heat.fix?.map((f) => { const s = STATION.get(f.stationId)!, by = snap.people.find((p) => p.id === f.heldBy); return <li key={f.stationId} className={by ? "held" : ""}><b>{s.name}</b><span>{roomName(s.room)}</span><em>{by ? (by.id === snap.selfId ? "You are holding it" : `${by.name} is holding it`) : "Nobody"}</em></li>; })}</ul>
+    <button type="button" className={`valve${on && !other ? " on" : ""}`} aria-pressed={on} onPointerDown={(ev) => { ev.currentTarget.setPointerCapture(ev.pointerId); hold(true); }} onPointerUp={() => hold(false)} onPointerCancel={() => hold(false)}><svg viewBox="-60 -60 120 120" aria-hidden><circle r="46" />{[0, 60, 120].map((a) => <line key={a} x1="-46" x2="46" transform={`rotate(${a})`} />)}<circle className="nut" r="12" /></svg>{other ? `${other.name} has this one. Take the other.` : on ? "Holding" : "Press and hold"} <kbd>Space</kbd></button></Sheet>;
+}

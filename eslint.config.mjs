@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // What Wrangler builds while the room server runs:
+    "**/.wrangler/**",
   ]),
 ]);
 
